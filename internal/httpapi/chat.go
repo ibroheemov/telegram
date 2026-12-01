@@ -205,6 +205,7 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, p aut
 		Media    *struct {
 			PhotoID int64 `json:"photo_id"`
 		} `json:"media"`
+		ReplyTo int `json:"reply_to"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -236,9 +237,9 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, p aut
 	var dup bool
 	var err error
 	if peer.Type == "user" {
-		ds, dup, err = s.store.SendPrivate(r.Context(), p.UserID, peer.ID, req.RandomID, req.Text, mediaID)
+		ds, dup, err = s.store.SendPrivate(r.Context(), p.UserID, peer.ID, req.RandomID, req.Text, mediaID, req.ReplyTo)
 	} else {
-		ds, dup, err = s.store.SendGroup(r.Context(), p.UserID, peer.ID, req.RandomID, req.Text, mediaID)
+		ds, dup, err = s.store.SendGroup(r.Context(), p.UserID, peer.ID, req.RandomID, req.Text, mediaID, req.ReplyTo)
 	}
 	if err != nil {
 		s.fail(w, r, err)
@@ -331,6 +332,9 @@ func collectMessageRefs(m *store.Message, users, chats map[int64]struct{}) {
 		users[m.Peer.ID] = struct{}{}
 	} else {
 		chats[m.Peer.ID] = struct{}{}
+	}
+	if m.Forward != nil && m.Forward.FromID != 0 {
+		users[m.Forward.FromID] = struct{}{}
 	}
 	if m.Service != nil {
 		for _, id := range m.Service.UserIDs {

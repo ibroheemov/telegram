@@ -83,6 +83,12 @@ func New(a *auth.Service, st *store.Store, hub *realtime.Hub, pusher push.Sender
 	mux.HandleFunc("PUT /v1/messages/{id}/reaction", s.authed(s.handleSetReaction))
 	mux.HandleFunc("DELETE /v1/messages/{id}/reaction", s.authed(s.handleRemoveReaction))
 	mux.HandleFunc("POST /v1/messages/delete", s.authed(s.handleDeleteMessages))
+	mux.HandleFunc("GET /v1/messages/by-ids", s.authed(s.handleMessagesByIDs))
+	mux.HandleFunc("GET /v1/messages/search", s.authed(s.handleSearchMessages))
+	mux.HandleFunc("POST /v1/messages/forward", s.authed(s.handleForward))
+	mux.HandleFunc("POST /v1/messages/delete-history", s.authed(s.handleDeleteHistory))
+	mux.HandleFunc("POST /v1/messages/pin", s.authed(s.handlePin))
+	mux.HandleFunc("POST /v1/messages/unpin-all", s.authed(s.handleUnpinAll))
 	mux.HandleFunc("POST /v1/media/photos", s.authed(s.handleUploadPhoto))
 	mux.HandleFunc("POST /v1/media/files", s.authed(s.handleUploadFile))
 	mux.HandleFunc("GET /v1/media/{id}/thumb", s.authed(s.handleGetThumb))
@@ -167,6 +173,10 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 		writeError(w, http.StatusNotFound, "media_not_found", "media does not exist")
 	case errors.Is(err, store.ErrEmptyMessage), errors.Is(err, store.ErrTextTooLong):
 		writeError(w, http.StatusBadRequest, "invalid_text", "a message needs text or a photo; text is limited to 4096 characters, captions to 1024")
+	case errors.Is(err, store.ErrInvalidForward):
+		writeError(w, http.StatusBadRequest, "invalid_forward", "service messages cannot be forwarded, and ids must match random_ids")
+	case errors.Is(err, store.ErrInvalidFilter):
+		writeError(w, http.StatusBadRequest, "invalid_filter", "unknown search filter")
 	case errors.Is(err, store.ErrMessageNotFound):
 		writeError(w, http.StatusNotFound, "message_not_found", "message does not exist")
 	case errors.Is(err, store.ErrNotModified):

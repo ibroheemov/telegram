@@ -18,7 +18,7 @@ type Peer struct {
 
 // ServiceAction describes a group event shown as a service message.
 type ServiceAction struct {
-	Type    string  `json:"type"` // chat_create, chat_add_user, chat_delete_user, chat_edit_title, chat_edit_photo, phone_call
+	Type    string  `json:"type"` // chat_create, chat_add_user, chat_delete_user, chat_edit_title, chat_edit_photo, phone_call, pin_message
 	Title   string  `json:"title,omitempty"`
 	UserIDs []int64 `json:"user_ids,omitempty"`
 	UserID  int64   `json:"user_id,omitempty"`
@@ -41,6 +41,16 @@ type Message struct {
 	Service   *ServiceAction  `json:"service,omitempty"`
 	Media     *MediaInfo      `json:"media,omitempty"`
 	Reactions []ReactionCount `json:"reactions,omitempty"`
+	// ReplyTo is the viewer's mailbox id of the message this one answers (pin_message: the pinned message).
+	ReplyTo int      `json:"reply_to,omitempty"`
+	Forward *Forward `json:"fwd_from,omitempty"`
+	Pinned  bool     `json:"pinned,omitempty"`
+}
+
+// Forward names the author of the original message and when they wrote it.
+type Forward struct {
+	FromID int64 `json:"from_id"`
+	Date   int64 `json:"date"`
 }
 
 // Event is the wire format for both realtime pushes and getDifference.
@@ -51,7 +61,8 @@ type Event struct {
 	Peer        *Peer    `json:"peer,omitempty"`
 	MaxID       int      `json:"max_id"`
 	StillUnread int      `json:"still_unread"`
-	Ids         []int    `json:"ids,omitempty"` // delete_messages: the recipient's mailbox ids
+	Ids         []int    `json:"ids,omitempty"` // delete_messages and pinned_messages: the recipient's mailbox ids
+	Pinned      bool     `json:"pinned,omitempty"`
 }
 
 type Delivery struct {
@@ -94,6 +105,20 @@ type msgRow struct {
 	edited   *time.Time
 	service  []byte
 	media    *MediaInfo
+	replyBox int // the viewer's mailbox id of the replied-to message, 0 if none or not theirs
+	fwdFrom  *int64
+	fwdDate  *time.Time
+	pinned   bool
+}
+
+// msgExtraSelect returns the reply, forward and pin columns; viewer is the SQL expression for the viewing user.
+// Scan them with msgRow.extraDest.
+func msgExtraSelect(viewer string) string {
+	return `COALESCE((SELECT rb.box_id FROM mailbox rb WHERE rb.user_id = ` + viewer + ` AND rb.message_id = m.reply_to_id), 0), m.fwd_from_id, m.fwd_date, m.pinned`
+}
+
+func (r *msgRow) extraDest() []any {
+	return []any{&r.replyBox, &r.fwdFrom, &r.fwdDate, &r.pinned}
 }
 
 func (r msgRow) render(viewer int64) Message {
@@ -101,7 +126,14 @@ func (r msgRow) render(viewer int64) Message {
 	if r.chatType == chatPrivate {
 		peer = Peer{Type: "user", ID: r.otherID}
 	}
-	m := Message{ID: r.box, Peer: peer, FromID: r.sender, Out: r.sender == viewer, Text: r.text, Date: r.created.Unix(), Media: r.media}
+	m := Message{ID: r.box, Peer: peer, FromID: r.sender, Out: r.sender == viewer, Text: r.text, Date: r.created.Unix(), Media: r.media,
+		ReplyTo: r.replyBox, Pinned: r.pinned}
+	if r.fwdDate != nil {
+		m.Forward = &Forward{Date: r.fwdDate.Unix()}
+		if r.fwdFrom != nil {
+			m.Forward.FromID = *r.fwdFrom
+		}
+	}
 	if r.edited != nil {
 		e := r.edited.Unix()
 		m.EditedAt = &e
@@ -191,6 +223,9 @@ type outMsg struct {
 	media      *MediaInfo     // optional photo on a text message
 	service    *ServiceAction // set for service messages
 	recipients []int64        // must include the sender for text messages
+	replyTo    int64          // global id of the message this one answers, 0 for none
+	fwdFrom    int64          // forwards: author of the original
+	fwdDate    *time.Time     // forwards: when the original was written
 }
 
 // deliver stores the message and returns one delivery per recipient, the sender's first when present.
@@ -204,13 +239,14 @@ func deliver(ctx context.Context, tx pgx.Tx, m outMsg) (deliveries []Delivery, d
 			return nil, false, err
 		}
 		err = tx.QueryRow(ctx, `
-			INSERT INTO messages (chat_id, sender_id, random_id, body, kind, service) VALUES ($1, $2, 0, '', 'service', $3)
-			RETURNING id, created_at`, m.chatID, m.sender, svc).Scan(&msgID, &created)
+			INSERT INTO messages (chat_id, sender_id, random_id, body, kind, service, reply_to_id) VALUES ($1, $2, 0, '', 'service', $3, NULLIF($4, 0::bigint))
+			RETURNING id, created_at`, m.chatID, m.sender, svc, m.replyTo).Scan(&msgID, &created)
 	} else {
 		err = tx.QueryRow(ctx, `
-			INSERT INTO messages (chat_id, sender_id, random_id, body, kind, media_id) VALUES ($1, $2, $3, $4, 'text', $5)
+			INSERT INTO messages (chat_id, sender_id, random_id, body, kind, media_id, reply_to_id, fwd_from_id, fwd_date)
+			VALUES ($1, $2, $3, $4, 'text', $5, NULLIF($6, 0::bigint), NULLIF($7, 0::bigint), $8)
 			ON CONFLICT (sender_id, random_id) WHERE kind = 'text' DO NOTHING
-			RETURNING id, created_at`, m.chatID, m.sender, m.randomID, m.text, mediaIDOrNil(m.media)).Scan(&msgID, &created)
+			RETURNING id, created_at`, m.chatID, m.sender, m.randomID, m.text, mediaIDOrNil(m.media), m.replyTo, m.fwdFrom, m.fwdDate).Scan(&msgID, &created)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return existingDelivery(ctx, tx, m)
@@ -248,11 +284,52 @@ func deliver(ctx context.Context, tx pgx.Tx, m outMsg) (deliveries []Delivery, d
 		}
 	}
 	for _, uid := range ordered {
-		row := msgRow{box: pts[uid], chatID: m.chatID, chatType: m.chatType, otherID: privateOther(m, uid), sender: m.sender, text: m.text, created: created, service: svc, media: m.media}
+		row := msgRow{box: pts[uid], chatID: m.chatID, chatType: m.chatType, otherID: privateOther(m, uid), sender: m.sender, text: m.text, created: created, service: svc, media: m.media,
+			fwdDate: m.fwdDate}
+		if m.fwdFrom != 0 {
+			row.fwdFrom = &m.fwdFrom
+		}
+		if m.replyTo != 0 {
+			if row.replyBox, err = boxOf(ctx, tx, uid, m.replyTo); err != nil {
+				return nil, false, err
+			}
+		}
 		msg := row.render(uid)
 		deliveries = append(deliveries, Delivery{UserID: uid, Event: Event{Type: "new_message", Pts: pts[uid], Message: &msg}})
 	}
 	return deliveries, false, nil
+}
+
+// boxOf returns the user's mailbox id for a global message id, or 0 if they do not hold it.
+func boxOf(ctx context.Context, q queryer, userID, messageID int64) (int, error) {
+	var box int
+	err := q.QueryRow(ctx, `SELECT box_id FROM mailbox WHERE user_id = $1 AND message_id = $2`, userID, messageID).Scan(&box)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, nil
+	}
+	return box, err
+}
+
+// messageAt returns the global message id behind a user's mailbox id in a chat.
+func messageAt(ctx context.Context, q queryer, userID, chatID int64, box int) (int64, error) {
+	var id int64
+	err := q.QueryRow(ctx, `SELECT message_id FROM mailbox WHERE user_id = $1 AND chat_id = $2 AND box_id = $3`, userID, chatID, box).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, ErrMessageNotFound
+	}
+	return id, err
+}
+
+// replyTarget resolves the sender's mailbox id of a replied-to message in the chat; a missing one means no reply.
+func replyTarget(ctx context.Context, q queryer, sender, chatID int64, box int) (int64, error) {
+	if box <= 0 {
+		return 0, nil
+	}
+	id, err := messageAt(ctx, q, sender, chatID, box)
+	if errors.Is(err, ErrMessageNotFound) {
+		return 0, nil
+	}
+	return id, err
 }
 
 func mediaIDOrNil(m *MediaInfo) any {
@@ -278,10 +355,10 @@ func existingDelivery(ctx context.Context, tx pgx.Tx, m outMsg) ([]Delivery, boo
 	row := msgRow{chatID: m.chatID, chatType: m.chatType, otherID: privateOther(m, m.sender), sender: m.sender}
 	var mc mediaCols
 	err := tx.QueryRow(ctx, `
-		SELECT mb.box_id, m.body, m.created_at, m.edited_at, `+mediaSelect+`
+		SELECT mb.box_id, m.body, m.created_at, m.edited_at, `+mediaSelect+`, `+msgExtraSelect("m.sender_id")+`
 		FROM messages m JOIN mailbox mb ON mb.message_id = m.id AND mb.user_id = m.sender_id `+mediaJoin+`
 		WHERE m.sender_id = $1 AND m.random_id = $2 AND m.kind = 'text'`, m.sender, m.randomID).
-		Scan(&row.box, &row.text, &row.created, &row.edited, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb)
+		Scan(append([]any{&row.box, &row.text, &row.created, &row.edited, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb}, row.extraDest()...)...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -291,7 +368,8 @@ func existingDelivery(ctx context.Context, tx pgx.Tx, m outMsg) ([]Delivery, boo
 }
 
 // SendPrivate stores a text message between two users and returns the sender's delivery first.
-func (s *Store) SendPrivate(ctx context.Context, sender, recipient, randomID int64, text string, mediaID int64) ([]Delivery, bool, error) {
+// replyBox is the sender's mailbox id of the message being answered (0 for none); an unknown one is ignored.
+func (s *Store) SendPrivate(ctx context.Context, sender, recipient, randomID int64, text string, mediaID int64, replyBox int) ([]Delivery, bool, error) {
 	if sender == recipient {
 		return nil, false, ErrSelfMessage
 	}
@@ -321,7 +399,11 @@ func (s *Store) SendPrivate(ctx context.Context, sender, recipient, randomID int
 	if err != nil {
 		return nil, false, err
 	}
-	ds, dup, err := deliver(ctx, tx, outMsg{chatID: chatID, chatType: chatPrivate, sender: sender, randomID: randomID, text: text, media: media, recipients: []int64{sender, recipient}})
+	replyTo, err := replyTarget(ctx, tx, sender, chatID, replyBox)
+	if err != nil {
+		return nil, false, err
+	}
+	ds, dup, err := deliver(ctx, tx, outMsg{chatID: chatID, chatType: chatPrivate, sender: sender, randomID: randomID, text: text, media: media, recipients: []int64{sender, recipient}, replyTo: replyTo})
 	if err != nil {
 		return nil, false, err
 	}
@@ -329,7 +411,7 @@ func (s *Store) SendPrivate(ctx context.Context, sender, recipient, randomID int
 }
 
 // SendGroup stores a text message in a group for every active member.
-func (s *Store) SendGroup(ctx context.Context, sender, chatID, randomID int64, text string, mediaID int64) ([]Delivery, bool, error) {
+func (s *Store) SendGroup(ctx context.Context, sender, chatID, randomID int64, text string, mediaID int64, replyBox int) ([]Delivery, bool, error) {
 	media, err := s.ownedMedia(ctx, sender, mediaID)
 	if err != nil {
 		return nil, false, err
@@ -352,7 +434,11 @@ func (s *Store) SendGroup(ctx context.Context, sender, chatID, randomID int64, t
 	if err != nil {
 		return nil, false, err
 	}
-	ds, dup, err := deliver(ctx, tx, outMsg{chatID: chatID, chatType: chatGroup, sender: sender, randomID: randomID, text: text, media: media, recipients: members})
+	replyTo, err := replyTarget(ctx, tx, sender, chatID, replyBox)
+	if err != nil {
+		return nil, false, err
+	}
+	ds, dup, err := deliver(ctx, tx, outMsg{chatID: chatID, chatType: chatGroup, sender: sender, randomID: randomID, text: text, media: media, recipients: members, replyTo: replyTo})
 	if err != nil {
 		return nil, false, err
 	}
@@ -429,7 +515,7 @@ func (s *Store) History(ctx context.Context, viewer int64, peer Peer, offsetID, 
 		return nil, err
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT mb.box_id, m.sender_id, m.body, m.created_at, m.edited_at, m.service, `+mediaSelect+`
+		SELECT mb.box_id, m.sender_id, m.body, m.created_at, m.edited_at, m.service, `+mediaSelect+`, `+msgExtraSelect("$1")+`
 		FROM mailbox mb JOIN messages m ON m.id = mb.message_id `+mediaJoin+`
 		WHERE mb.user_id = $1 AND mb.chat_id = $2 AND ($3 = 0 OR mb.box_id < $3)
 		ORDER BY mb.box_id DESC LIMIT $4`, viewer, chatID, offsetID, limit)
@@ -445,7 +531,7 @@ func (s *Store) History(ctx context.Context, viewer int64, peer Peer, offsetID, 
 	for rows.Next() {
 		r := msgRow{chatID: chatID, chatType: typ, otherID: other}
 		var mc mediaCols
-		if err := rows.Scan(&r.box, &r.sender, &r.text, &r.created, &r.edited, &r.service, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb); err != nil {
+		if err := rows.Scan(append([]any{&r.box, &r.sender, &r.text, &r.created, &r.edited, &r.service, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb}, r.extraDest()...)...); err != nil {
 			return nil, err
 		}
 		r.media = mc.info()
@@ -469,7 +555,7 @@ func (s *Store) Dialogs(ctx context.Context, viewer int64, limit int) ([]Dialog,
 	rows, err := s.pool.Query(ctx, `
 		SELECT c.id, c.type,
 		       COALESCE((SELECT o.user_id FROM chat_members o WHERE c.type = 'private' AND o.chat_id = c.id AND o.user_id <> cm.user_id LIMIT 1), 0) AS other_id,
-		       top.box_id, m.sender_id, m.body, m.created_at, m.edited_at, m.service, `+mediaSelect+`,
+		       top.box_id, m.sender_id, m.body, m.created_at, m.edited_at, m.service, `+mediaSelect+`, `+msgExtraSelect("cm.user_id")+`,
 		       (SELECT count(*) FROM mailbox mb JOIN messages mm ON mm.id = mb.message_id
 		         WHERE mb.user_id = cm.user_id AND mb.chat_id = c.id AND mm.sender_id <> cm.user_id AND mm.kind = 'text'
 		           AND mb.message_id > cm.read_message_id) AS unread,
@@ -498,7 +584,8 @@ func (s *Store) Dialogs(ctx context.Context, viewer int64, limit int) ([]Dialog,
 		var typ string
 		r := msgRow{}
 		var mc mediaCols
-		if err := rows.Scan(&chatID, &typ, &other, &r.box, &r.sender, &r.text, &r.created, &r.edited, &r.service, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb, &d.UnreadCount, &d.ReadInboxMaxID, &d.ReadOutboxMaxID); err != nil {
+		dest := append([]any{&chatID, &typ, &other, &r.box, &r.sender, &r.text, &r.created, &r.edited, &r.service, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb}, r.extraDest()...)
+		if err := rows.Scan(append(dest, &d.UnreadCount, &d.ReadInboxMaxID, &d.ReadOutboxMaxID)...); err != nil {
 			return nil, err
 		}
 		r.media = mc.info()
@@ -697,6 +784,14 @@ func (s *Store) Difference(ctx context.Context, userID int64, fromPts, limit int
 				return nil, false, err
 			}
 			events = append(events, Event{Type: "delete_messages", Pts: r.pts, Ids: p.BoxIDs})
+		case "pinned_messages":
+			ev, err := s.pinnedEvent(ctx, userID, r.pts, r.payload)
+			if err != nil {
+				return nil, false, err
+			}
+			if ev != nil {
+				events = append(events, *ev)
+			}
 		case "read_inbox", "read_outbox":
 			var p readPayload
 			if err := json.Unmarshal(r.payload, &p); err != nil {
@@ -725,10 +820,10 @@ func (s *Store) messageFor(ctx context.Context, viewer, messageID int64) (Messag
 	err := s.pool.QueryRow(ctx, `
 		SELECT mb.box_id, m.chat_id, c.type, m.sender_id, m.body, m.created_at, m.edited_at, m.service,
 		       COALESCE((SELECT o.user_id FROM chat_members o WHERE c.type = 'private' AND o.chat_id = m.chat_id AND o.user_id <> $1 LIMIT 1), 0),
-		       `+mediaSelect+`
+		       `+mediaSelect+`, `+msgExtraSelect("$1")+`
 		FROM mailbox mb JOIN messages m ON m.id = mb.message_id JOIN chats c ON c.id = m.chat_id `+mediaJoin+`
 		WHERE mb.user_id = $1 AND mb.message_id = $2`, viewer, messageID).
-		Scan(&r.box, &r.chatID, &r.chatType, &r.sender, &r.text, &r.created, &r.edited, &r.service, &r.otherID, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb)
+		Scan(append([]any{&r.box, &r.chatID, &r.chatType, &r.sender, &r.text, &r.created, &r.edited, &r.service, &r.otherID, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb}, r.extraDest()...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, ErrNotFound
 	}
