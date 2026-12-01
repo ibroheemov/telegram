@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -206,6 +207,8 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, p aut
 			PhotoID int64 `json:"photo_id"`
 		} `json:"media"`
 		ReplyTo int `json:"reply_to"`
+		// WebpageURL asks for the link's preview to be attached; a page without one sends plain text.
+		WebpageURL string `json:"webpage_url"`
 	}
 	if !decode(w, r, &req) {
 		return
@@ -233,13 +236,22 @@ func (s *Server) handleSendMessage(w http.ResponseWriter, r *http.Request, p aut
 		writeError(w, http.StatusBadRequest, "invalid_random_id", "random_id is required")
 		return
 	}
+	x := store.SendExtras{ReplyBox: req.ReplyTo}
+	if req.WebpageURL != "" && mediaID == 0 {
+		page, err := s.preview(r.Context(), p.UserID, req.WebpageURL)
+		if err != nil && !errors.Is(err, errNoPreview) {
+			s.fail(w, r, err)
+			return
+		}
+		x.Webpage = page
+	}
 	var ds []store.Delivery
 	var dup bool
 	var err error
 	if peer.Type == "user" {
-		ds, dup, err = s.store.SendPrivate(r.Context(), p.UserID, peer.ID, req.RandomID, req.Text, mediaID, req.ReplyTo)
+		ds, dup, err = s.store.SendPrivate(r.Context(), p.UserID, peer.ID, req.RandomID, req.Text, mediaID, x)
 	} else {
-		ds, dup, err = s.store.SendGroup(r.Context(), p.UserID, peer.ID, req.RandomID, req.Text, mediaID, req.ReplyTo)
+		ds, dup, err = s.store.SendGroup(r.Context(), p.UserID, peer.ID, req.RandomID, req.Text, mediaID, x)
 	}
 	if err != nil {
 		s.fail(w, r, err)

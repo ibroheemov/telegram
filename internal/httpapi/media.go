@@ -3,6 +3,7 @@ package httpapi
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"image"
@@ -10,6 +11,7 @@ import (
 	_ "image/png"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -145,12 +147,18 @@ func (s *Server) serveMedia(w http.ResponseWriter, r *http.Request, p auth.Princ
 
 var mimeRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$`)
 
-// handleUploadFile stores a video or file streamed as the raw request body; the details come in the query string.
+// handleUploadFile stores a video, audio file or document streamed as the raw request body; the details come in the
+// query string: mime, name, w, h, duration, thumb_id, and for audio voice=1, waveform (base64) or title and performer,
+// for video round=1.
 func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request, p auth.Principal) {
 	q := r.URL.Query()
 	kind := q.Get("kind")
-	if kind != "video" && kind != "document" {
-		writeError(w, http.StatusBadRequest, "invalid_kind", "kind must be video or document")
+	if kind != "video" && kind != "document" && kind != "audio" {
+		writeError(w, http.StatusBadRequest, "invalid_kind", "kind must be video, audio or document")
+		return
+	}
+	attrs, ok := uploadAttrs(w, q, kind)
+	if !ok {
 		return
 	}
 	if r.ContentLength < 0 {
@@ -223,7 +231,7 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request, p auth
 	}
 	m, err := s.store.CreateMedia(r.Context(), store.Media{
 		OwnerID: p.UserID, Kind: kind, ContentType: mime, Size: r.ContentLength, Width: num("w", 20000), Height: num("h", 20000),
-		StorageKey: key, FileName: name, Duration: num("duration", 24*3600), ThumbID: thumbID,
+		StorageKey: key, FileName: name, Duration: num("duration", 24*3600), ThumbID: thumbID, Attrs: attrs,
 	})
 	if err != nil {
 		_ = s.media.Delete(r.Context(), key)
@@ -231,6 +239,38 @@ func (s *Server) handleUploadFile(w http.ResponseWriter, r *http.Request, p auth
 		return
 	}
 	writeJSON(w, http.StatusCreated, m.Info())
+}
+
+const maxWaveformBytes = 256
+
+func uploadAttrs(w http.ResponseWriter, q url.Values, kind string) (store.MediaAttrs, bool) {
+	var a store.MediaAttrs
+	text := func(key string) string {
+		v := strings.TrimSpace(q.Get(key))
+		if utf8.RuneCountInString(v) > 128 {
+			v = string([]rune(v)[:128])
+		}
+		return v
+	}
+	switch kind {
+	case "audio":
+		a.Voice = q.Get("voice") == "1"
+		if a.Voice {
+			if raw := q.Get("waveform"); raw != "" {
+				wf, err := base64.StdEncoding.DecodeString(raw)
+				if err != nil || len(wf) > maxWaveformBytes {
+					writeError(w, http.StatusBadRequest, "invalid_waveform", "waveform must be base64 of at most 256 bytes")
+					return a, false
+				}
+				a.Waveform = wf
+			}
+		} else {
+			a.Title, a.Performer = text("title"), text("performer")
+		}
+	case "video":
+		a.Round = q.Get("round") == "1"
+	}
+	return a, true
 }
 
 func (s *Server) handleSetMyAvatar(w http.ResponseWriter, r *http.Request, p auth.Principal) {

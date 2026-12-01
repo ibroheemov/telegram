@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/ibroheemov/jamgram-server/internal/auth"
+	"github.com/ibroheemov/jamgram-server/internal/linkpreview"
 	"github.com/ibroheemov/jamgram-server/internal/push"
 	"github.com/ibroheemov/jamgram-server/internal/realtime"
 	"github.com/ibroheemov/jamgram-server/internal/storage"
@@ -26,6 +27,8 @@ type Server struct {
 	turn      TURNConfig
 	log       *slog.Logger
 	codeT     time.Duration
+
+	previews *linkpreview.Fetcher
 
 	typingMu   sync.Mutex
 	typingLast map[string]time.Time
@@ -52,7 +55,8 @@ func withDeadlines(next http.Handler) http.Handler {
 }
 
 func New(a *auth.Service, st *store.Store, hub *realtime.Hub, pusher push.Sender, media storage.Store, maxUpload int64, log *slog.Logger, codeTTL time.Duration, opts ...Option) http.Handler {
-	s := &Server{auth: a, store: st, hub: hub, pusher: pusher, media: media, maxUpload: maxUpload, log: log, codeT: codeTTL, typingLast: map[string]time.Time{}}
+	s := &Server{auth: a, store: st, hub: hub, pusher: pusher, media: media, maxUpload: maxUpload, log: log, codeT: codeTTL, typingLast: map[string]time.Time{},
+		previews: linkpreview.New(5 * time.Second)}
 	for _, o := range opts {
 		o(s)
 	}
@@ -83,6 +87,7 @@ func New(a *auth.Service, st *store.Store, hub *realtime.Hub, pusher push.Sender
 	mux.HandleFunc("PUT /v1/messages/{id}/reaction", s.authed(s.handleSetReaction))
 	mux.HandleFunc("DELETE /v1/messages/{id}/reaction", s.authed(s.handleRemoveReaction))
 	mux.HandleFunc("POST /v1/messages/delete", s.authed(s.handleDeleteMessages))
+	mux.HandleFunc("GET /v1/link-preview", s.authed(s.handleLinkPreview))
 	mux.HandleFunc("GET /v1/messages/by-ids", s.authed(s.handleMessagesByIDs))
 	mux.HandleFunc("GET /v1/messages/search", s.authed(s.handleSearchMessages))
 	mux.HandleFunc("POST /v1/messages/forward", s.authed(s.handleForward))

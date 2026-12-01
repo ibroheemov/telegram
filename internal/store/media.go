@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"time"
 	"unicode/utf8"
@@ -29,7 +30,17 @@ type Media struct {
 	FileName    string
 	Duration    int
 	ThumbID     int64
+	Attrs       MediaAttrs
 	CreatedAt   time.Time
+}
+
+// MediaAttrs are the kind-specific details stored with a file.
+type MediaAttrs struct {
+	Voice     bool   `json:"voice,omitempty"`     // audio recorded as a voice message
+	Round     bool   `json:"round,omitempty"`     // video recorded as a round video message
+	Waveform  []byte `json:"waveform,omitempty"`  // voice messages: the client's packed 5-bit waveform
+	Title     string `json:"title,omitempty"`     // music
+	Performer string `json:"performer,omitempty"` // music
 }
 
 // MediaInfo is what messages carry about their attachment.
@@ -44,6 +55,7 @@ type MediaInfo struct {
 	Mime     string `json:"mime,omitempty"`
 	Duration int    `json:"duration,omitempty"`
 	ThumbID  int64  `json:"thumb_id,omitempty"`
+	MediaAttrs
 }
 
 // Info describes the media the way messages carry it.
@@ -51,6 +63,7 @@ func (m Media) Info() *MediaInfo {
 	i := &MediaInfo{Type: m.Kind, ID: m.ID, Width: m.Width, Height: m.Height, Size: m.Size}
 	if m.Kind != "photo" {
 		i.Name, i.Mime, i.Duration, i.ThumbID = m.FileName, m.ContentType, m.Duration, m.ThumbID
+		i.MediaAttrs = m.Attrs
 	}
 	return i
 }
@@ -64,6 +77,7 @@ type mediaCols struct {
 	name, mime *string
 	duration   *int
 	thumb      *int64
+	attrs      []byte
 }
 
 func (c mediaCols) info() *MediaInfo {
@@ -71,17 +85,18 @@ func (c mediaCols) info() *MediaInfo {
 		return nil
 	}
 	m := Media{ID: *c.id, Kind: *c.kind, Width: *c.w, Height: *c.h, Size: *c.size, FileName: *c.name, ContentType: *c.mime, Duration: *c.duration, ThumbID: *c.thumb}
+	_ = json.Unmarshal(c.attrs, &m.Attrs)
 	return m.Info()
 }
 
-const mediaSelect = `md.id, md.kind, md.width, md.height, md.size, md.file_name, md.content_type, md.duration, COALESCE(md.thumb_id, 0)`
+const mediaSelect = `md.id, md.kind, md.width, md.height, md.size, md.file_name, md.content_type, md.duration, COALESCE(md.thumb_id, 0), md.attrs`
 const mediaJoin = `LEFT JOIN media md ON md.id = m.media_id`
 
 func (s *Store) CreateMedia(ctx context.Context, m Media) (Media, error) {
 	err := s.pool.QueryRow(ctx, `
-		INSERT INTO media (owner_id, kind, content_type, size, width, height, storage_key, file_name, duration, thumb_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, 0::bigint)) RETURNING id, created_at`,
-		m.OwnerID, m.Kind, m.ContentType, m.Size, m.Width, m.Height, m.StorageKey, m.FileName, m.Duration, m.ThumbID).Scan(&m.ID, &m.CreatedAt)
+		INSERT INTO media (owner_id, kind, content_type, size, width, height, storage_key, file_name, duration, thumb_id, attrs)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULLIF($10, 0::bigint), $11) RETURNING id, created_at`,
+		m.OwnerID, m.Kind, m.ContentType, m.Size, m.Width, m.Height, m.StorageKey, m.FileName, m.Duration, m.ThumbID, m.Attrs).Scan(&m.ID, &m.CreatedAt)
 	return m, err
 }
 
@@ -93,8 +108,8 @@ func (s *Store) DeleteMedia(ctx context.Context, id int64) error {
 func (s *Store) GetMedia(ctx context.Context, id int64) (Media, error) {
 	var m Media
 	err := s.pool.QueryRow(ctx, `
-		SELECT id, owner_id, kind, content_type, size, width, height, storage_key, file_name, duration, COALESCE(thumb_id, 0), created_at FROM media WHERE id = $1`, id).
-		Scan(&m.ID, &m.OwnerID, &m.Kind, &m.ContentType, &m.Size, &m.Width, &m.Height, &m.StorageKey, &m.FileName, &m.Duration, &m.ThumbID, &m.CreatedAt)
+		SELECT id, owner_id, kind, content_type, size, width, height, storage_key, file_name, duration, COALESCE(thumb_id, 0), attrs, created_at FROM media WHERE id = $1`, id).
+		Scan(&m.ID, &m.OwnerID, &m.Kind, &m.ContentType, &m.Size, &m.Width, &m.Height, &m.StorageKey, &m.FileName, &m.Duration, &m.ThumbID, &m.Attrs, &m.CreatedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return m, ErrMediaNotFound
 	}
@@ -110,6 +125,7 @@ func (s *Store) CanReadMedia(ctx context.Context, userID, mediaID int64) (bool, 
 				md.owner_id = $1
 				OR EXISTS (SELECT 1 FROM users u WHERE u.avatar_id = md.id)
 				OR EXISTS (SELECT 1 FROM chats c WHERE c.avatar_id = md.id)
+				OR EXISTS (SELECT 1 FROM link_previews lp WHERE lp.photo_id = md.id)
 				OR EXISTS (
 					SELECT 1 FROM messages m JOIN mailbox mb ON mb.message_id = m.id AND mb.user_id = $1
 					WHERE m.media_id = md.id)))`, userID, mediaID).Scan(&ok)

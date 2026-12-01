@@ -16,6 +16,7 @@ import (
 
 	"github.com/ibroheemov/jamgram-server/internal/auth"
 	"github.com/ibroheemov/jamgram-server/internal/httpapi"
+	"github.com/ibroheemov/jamgram-server/internal/linkpreview"
 	"github.com/ibroheemov/jamgram-server/internal/realtime"
 	"github.com/ibroheemov/jamgram-server/internal/storage"
 	"github.com/ibroheemov/jamgram-server/internal/store"
@@ -114,7 +115,8 @@ func setup(t *testing.T, accessTTL time.Duration) *env {
 		Secret: []byte("test-secret-test-secret-test-secret-1234"), AccessTTL: accessTTL,
 		RefreshTTL: time.Hour, CodeTTL: 10 * time.Minute,
 	})
-	srv := httptest.NewServer(httpapi.New(svc, st, realtime.NewHub(), fakePusher, storage.Local{Dir: t.TempDir()}, 5<<20, slog.New(slog.NewTextHandler(io.Discard, nil)), 10*time.Minute, httpapi.WithTURN(httpapi.TURNConfig{Host: "turn.test", Port: 3478, Secret: "turn-secret"})))
+	srv := httptest.NewServer(httpapi.New(svc, st, realtime.NewHub(), fakePusher, storage.Local{Dir: t.TempDir()}, 5<<20, slog.New(slog.NewTextHandler(io.Discard, nil)), 10*time.Minute, httpapi.WithTURN(httpapi.TURNConfig{Host: "turn.test", Port: 3478, Secret: "turn-secret"}),
+		httpapi.WithLinkPreviews(linkpreview.NewForTests(2*time.Second))))
 	t.Cleanup(srv.Close)
 	return &env{t: t, srv: srv, mailer: m, pusher: fakePusher}
 }

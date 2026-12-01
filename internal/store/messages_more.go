@@ -43,7 +43,7 @@ func (s *Store) queryMessages(ctx context.Context, viewer int64, where string, l
 		r := msgRow{}
 		var mc mediaCols
 		if err := rows.Scan(append([]any{&r.box, &r.chatID, &r.chatType, &r.sender, &r.text, &r.created, &r.edited, &r.service, &r.otherID,
-			&mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb}, r.extraDest()...)...); err != nil {
+			&mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb, &mc.attrs}, r.extraDest()...)...); err != nil {
 			return nil, err
 		}
 		r.media = mc.info()
@@ -185,12 +185,13 @@ func (s *Store) ForwardMessages(ctx context.Context, actor int64, from *Peer, bo
 		var created time.Time
 		var fwdFrom *int64
 		var fwdDate *time.Time
+		var webpage []byte
 		var mc mediaCols
 		err := tx.QueryRow(ctx, `
-			SELECT m.sender_id, m.kind, m.body, m.created_at, m.fwd_from_id, m.fwd_date, `+mediaSelect+`
+			SELECT m.sender_id, m.kind, m.body, m.created_at, m.fwd_from_id, m.fwd_date, m.webpage, `+mediaSelect+`
 			FROM mailbox mb JOIN messages m ON m.id = mb.message_id `+mediaJoin+`
 			WHERE mb.user_id = $1 AND ($2 = 0 OR mb.chat_id = $2) AND mb.box_id = $3`, actor, srcChat, box).
-			Scan(&sender, &kind, &body, &created, &fwdFrom, &fwdDate, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb)
+			Scan(&sender, &kind, &body, &created, &fwdFrom, &fwdDate, &webpage, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb, &mc.attrs)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil, ErrMessageNotFound
 		}
@@ -201,6 +202,12 @@ func (s *Store) ForwardMessages(ctx context.Context, actor int64, from *Peer, bo
 			return nil, nil, ErrInvalidForward
 		}
 		m := outMsg{chatID: dstChat, chatType: dstType, sender: actor, randomID: randomIDs[i], text: body, media: mc.info(), recipients: recipients}
+		if len(webpage) > 0 {
+			var w Webpage
+			if json.Unmarshal(webpage, &w) == nil && w.URL != "" {
+				m.webpage = &w
+			}
+		}
 		if !dropAuthor {
 			// A forward of a forward keeps naming the original author.
 			m.fwdFrom, m.fwdDate = sender, &created

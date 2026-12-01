@@ -45,6 +45,7 @@ type Message struct {
 	ReplyTo int      `json:"reply_to,omitempty"`
 	Forward *Forward `json:"fwd_from,omitempty"`
 	Pinned  bool     `json:"pinned,omitempty"`
+	Webpage *Webpage `json:"webpage,omitempty"`
 }
 
 // Forward names the author of the original message and when they wrote it.
@@ -109,16 +110,17 @@ type msgRow struct {
 	fwdFrom  *int64
 	fwdDate  *time.Time
 	pinned   bool
+	webpage  []byte
 }
 
 // msgExtraSelect returns the reply, forward and pin columns; viewer is the SQL expression for the viewing user.
 // Scan them with msgRow.extraDest.
 func msgExtraSelect(viewer string) string {
-	return `COALESCE((SELECT rb.box_id FROM mailbox rb WHERE rb.user_id = ` + viewer + ` AND rb.message_id = m.reply_to_id), 0), m.fwd_from_id, m.fwd_date, m.pinned`
+	return `COALESCE((SELECT rb.box_id FROM mailbox rb WHERE rb.user_id = ` + viewer + ` AND rb.message_id = m.reply_to_id), 0), m.fwd_from_id, m.fwd_date, m.pinned, m.webpage`
 }
 
 func (r *msgRow) extraDest() []any {
-	return []any{&r.replyBox, &r.fwdFrom, &r.fwdDate, &r.pinned}
+	return []any{&r.replyBox, &r.fwdFrom, &r.fwdDate, &r.pinned, &r.webpage}
 }
 
 func (r msgRow) render(viewer int64) Message {
@@ -128,6 +130,12 @@ func (r msgRow) render(viewer int64) Message {
 	}
 	m := Message{ID: r.box, Peer: peer, FromID: r.sender, Out: r.sender == viewer, Text: r.text, Date: r.created.Unix(), Media: r.media,
 		ReplyTo: r.replyBox, Pinned: r.pinned}
+	if len(r.webpage) > 0 {
+		var w Webpage
+		if json.Unmarshal(r.webpage, &w) == nil && w.URL != "" {
+			m.Webpage = &w
+		}
+	}
 	if r.fwdDate != nil {
 		m.Forward = &Forward{Date: r.fwdDate.Unix()}
 		if r.fwdFrom != nil {
@@ -226,6 +234,7 @@ type outMsg struct {
 	replyTo    int64          // global id of the message this one answers, 0 for none
 	fwdFrom    int64          // forwards: author of the original
 	fwdDate    *time.Time     // forwards: when the original was written
+	webpage    *Webpage       // text messages: the link preview
 }
 
 // deliver stores the message and returns one delivery per recipient, the sender's first when present.
@@ -243,10 +252,10 @@ func deliver(ctx context.Context, tx pgx.Tx, m outMsg) (deliveries []Delivery, d
 			RETURNING id, created_at`, m.chatID, m.sender, svc, m.replyTo).Scan(&msgID, &created)
 	} else {
 		err = tx.QueryRow(ctx, `
-			INSERT INTO messages (chat_id, sender_id, random_id, body, kind, media_id, reply_to_id, fwd_from_id, fwd_date)
-			VALUES ($1, $2, $3, $4, 'text', $5, NULLIF($6, 0::bigint), NULLIF($7, 0::bigint), $8)
+			INSERT INTO messages (chat_id, sender_id, random_id, body, kind, media_id, reply_to_id, fwd_from_id, fwd_date, webpage)
+			VALUES ($1, $2, $3, $4, 'text', $5, NULLIF($6, 0::bigint), NULLIF($7, 0::bigint), $8, $9)
 			ON CONFLICT (sender_id, random_id) WHERE kind = 'text' DO NOTHING
-			RETURNING id, created_at`, m.chatID, m.sender, m.randomID, m.text, mediaIDOrNil(m.media), m.replyTo, m.fwdFrom, m.fwdDate).Scan(&msgID, &created)
+			RETURNING id, created_at`, m.chatID, m.sender, m.randomID, m.text, mediaIDOrNil(m.media), m.replyTo, m.fwdFrom, m.fwdDate, m.webpage).Scan(&msgID, &created)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return existingDelivery(ctx, tx, m)
@@ -286,6 +295,9 @@ func deliver(ctx context.Context, tx pgx.Tx, m outMsg) (deliveries []Delivery, d
 	for _, uid := range ordered {
 		row := msgRow{box: pts[uid], chatID: m.chatID, chatType: m.chatType, otherID: privateOther(m, uid), sender: m.sender, text: m.text, created: created, service: svc, media: m.media,
 			fwdDate: m.fwdDate}
+		if m.webpage != nil {
+			row.webpage, _ = json.Marshal(m.webpage)
+		}
 		if m.fwdFrom != 0 {
 			row.fwdFrom = &m.fwdFrom
 		}
@@ -318,6 +330,14 @@ func messageAt(ctx context.Context, q queryer, userID, chatID int64, box int) (i
 		return 0, ErrMessageNotFound
 	}
 	return id, err
+}
+
+// previewFor drops the link preview from messages that carry their own media.
+func previewFor(w *Webpage, media *MediaInfo) *Webpage {
+	if media != nil {
+		return nil
+	}
+	return w
 }
 
 // replyTarget resolves the sender's mailbox id of a replied-to message in the chat; a missing one means no reply.
@@ -358,7 +378,7 @@ func existingDelivery(ctx context.Context, tx pgx.Tx, m outMsg) ([]Delivery, boo
 		SELECT mb.box_id, m.body, m.created_at, m.edited_at, `+mediaSelect+`, `+msgExtraSelect("m.sender_id")+`
 		FROM messages m JOIN mailbox mb ON mb.message_id = m.id AND mb.user_id = m.sender_id `+mediaJoin+`
 		WHERE m.sender_id = $1 AND m.random_id = $2 AND m.kind = 'text'`, m.sender, m.randomID).
-		Scan(append([]any{&row.box, &row.text, &row.created, &row.edited, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb}, row.extraDest()...)...)
+		Scan(append([]any{&row.box, &row.text, &row.created, &row.edited, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb, &mc.attrs}, row.extraDest()...)...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -367,9 +387,14 @@ func existingDelivery(ctx context.Context, tx pgx.Tx, m outMsg) ([]Delivery, boo
 	return []Delivery{{UserID: m.sender, Event: Event{Type: "new_message", Pts: row.box, Message: &msg}}}, true, nil
 }
 
+// SendExtras are the optional parts of a new message.
+type SendExtras struct {
+	ReplyBox int      // the sender's mailbox id of the message being answered; an unknown one is ignored
+	Webpage  *Webpage // link preview for a text message without media
+}
+
 // SendPrivate stores a text message between two users and returns the sender's delivery first.
-// replyBox is the sender's mailbox id of the message being answered (0 for none); an unknown one is ignored.
-func (s *Store) SendPrivate(ctx context.Context, sender, recipient, randomID int64, text string, mediaID int64, replyBox int) ([]Delivery, bool, error) {
+func (s *Store) SendPrivate(ctx context.Context, sender, recipient, randomID int64, text string, mediaID int64, x SendExtras) ([]Delivery, bool, error) {
 	if sender == recipient {
 		return nil, false, ErrSelfMessage
 	}
@@ -399,11 +424,11 @@ func (s *Store) SendPrivate(ctx context.Context, sender, recipient, randomID int
 	if err != nil {
 		return nil, false, err
 	}
-	replyTo, err := replyTarget(ctx, tx, sender, chatID, replyBox)
+	replyTo, err := replyTarget(ctx, tx, sender, chatID, x.ReplyBox)
 	if err != nil {
 		return nil, false, err
 	}
-	ds, dup, err := deliver(ctx, tx, outMsg{chatID: chatID, chatType: chatPrivate, sender: sender, randomID: randomID, text: text, media: media, recipients: []int64{sender, recipient}, replyTo: replyTo})
+	ds, dup, err := deliver(ctx, tx, outMsg{chatID: chatID, chatType: chatPrivate, sender: sender, randomID: randomID, text: text, media: media, recipients: []int64{sender, recipient}, replyTo: replyTo, webpage: previewFor(x.Webpage, media)})
 	if err != nil {
 		return nil, false, err
 	}
@@ -411,7 +436,7 @@ func (s *Store) SendPrivate(ctx context.Context, sender, recipient, randomID int
 }
 
 // SendGroup stores a text message in a group for every active member.
-func (s *Store) SendGroup(ctx context.Context, sender, chatID, randomID int64, text string, mediaID int64, replyBox int) ([]Delivery, bool, error) {
+func (s *Store) SendGroup(ctx context.Context, sender, chatID, randomID int64, text string, mediaID int64, x SendExtras) ([]Delivery, bool, error) {
 	media, err := s.ownedMedia(ctx, sender, mediaID)
 	if err != nil {
 		return nil, false, err
@@ -434,11 +459,11 @@ func (s *Store) SendGroup(ctx context.Context, sender, chatID, randomID int64, t
 	if err != nil {
 		return nil, false, err
 	}
-	replyTo, err := replyTarget(ctx, tx, sender, chatID, replyBox)
+	replyTo, err := replyTarget(ctx, tx, sender, chatID, x.ReplyBox)
 	if err != nil {
 		return nil, false, err
 	}
-	ds, dup, err := deliver(ctx, tx, outMsg{chatID: chatID, chatType: chatGroup, sender: sender, randomID: randomID, text: text, media: media, recipients: members, replyTo: replyTo})
+	ds, dup, err := deliver(ctx, tx, outMsg{chatID: chatID, chatType: chatGroup, sender: sender, randomID: randomID, text: text, media: media, recipients: members, replyTo: replyTo, webpage: previewFor(x.Webpage, media)})
 	if err != nil {
 		return nil, false, err
 	}
@@ -531,7 +556,7 @@ func (s *Store) History(ctx context.Context, viewer int64, peer Peer, offsetID, 
 	for rows.Next() {
 		r := msgRow{chatID: chatID, chatType: typ, otherID: other}
 		var mc mediaCols
-		if err := rows.Scan(append([]any{&r.box, &r.sender, &r.text, &r.created, &r.edited, &r.service, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb}, r.extraDest()...)...); err != nil {
+		if err := rows.Scan(append([]any{&r.box, &r.sender, &r.text, &r.created, &r.edited, &r.service, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb, &mc.attrs}, r.extraDest()...)...); err != nil {
 			return nil, err
 		}
 		r.media = mc.info()
@@ -584,7 +609,7 @@ func (s *Store) Dialogs(ctx context.Context, viewer int64, limit int) ([]Dialog,
 		var typ string
 		r := msgRow{}
 		var mc mediaCols
-		dest := append([]any{&chatID, &typ, &other, &r.box, &r.sender, &r.text, &r.created, &r.edited, &r.service, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb}, r.extraDest()...)
+		dest := append([]any{&chatID, &typ, &other, &r.box, &r.sender, &r.text, &r.created, &r.edited, &r.service, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb, &mc.attrs}, r.extraDest()...)
 		if err := rows.Scan(append(dest, &d.UnreadCount, &d.ReadInboxMaxID, &d.ReadOutboxMaxID)...); err != nil {
 			return nil, err
 		}
@@ -823,7 +848,7 @@ func (s *Store) messageFor(ctx context.Context, viewer, messageID int64) (Messag
 		       `+mediaSelect+`, `+msgExtraSelect("$1")+`
 		FROM mailbox mb JOIN messages m ON m.id = mb.message_id JOIN chats c ON c.id = m.chat_id `+mediaJoin+`
 		WHERE mb.user_id = $1 AND mb.message_id = $2`, viewer, messageID).
-		Scan(append([]any{&r.box, &r.chatID, &r.chatType, &r.sender, &r.text, &r.created, &r.edited, &r.service, &r.otherID, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb}, r.extraDest()...)...)
+		Scan(append([]any{&r.box, &r.chatID, &r.chatType, &r.sender, &r.text, &r.created, &r.edited, &r.service, &r.otherID, &mc.id, &mc.kind, &mc.w, &mc.h, &mc.size, &mc.name, &mc.mime, &mc.duration, &mc.thumb, &mc.attrs}, r.extraDest()...)...)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Message{}, ErrNotFound
 	}

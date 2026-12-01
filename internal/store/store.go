@@ -66,6 +66,6 @@ func migrateURL(u string) string {
 
 // Reset truncates all data. Intended for tests only.
 func (s *Store) Reset(ctx context.Context) error {
-	_, err := s.pool.Exec(ctx, `TRUNCATE sessions, email_codes, users, chats RESTART IDENTITY CASCADE`)
+	_, err := s.pool.Exec(ctx, `TRUNCATE sessions, email_codes, users, chats, link_previews RESTART IDENTITY CASCADE`)
 	return err
 }
