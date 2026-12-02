@@ -1,0 +1,3 @@
+DROP INDEX IF EXISTS messages_media_idx;
+ALTER TABLE messages DROP COLUMN IF EXISTS media_id;
+DROP TABLE IF EXISTS media;

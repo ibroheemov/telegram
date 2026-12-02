@@ -1,0 +1,57 @@
+# Production stack. Lives in /opt/apps/jamgram on the VPS next to a .env file (see deploy/env.example) and
+# secrets/fcm.json. nginx on the host terminates HTTPS and proxies to 127.0.0.1:8090.
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: jamgram
+      POSTGRES_DB: jamgram
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U jamgram -d jamgram"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: ./src
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://jamgram:${DB_PASSWORD}@db:5432/jamgram?sslmode=disable
+      HTTP_ADDR: ":8080"
+      MEDIA_DIR: /data/media
+      FCM_CREDENTIALS_FILE: /run/secrets/fcm.json
+    volumes:
+      - ./data/media:/data/media
+      - ./secrets/fcm.json:/run/secrets/fcm.json:ro
+    ports:
+      - "127.0.0.1:8090:8080"
+
+  # Relay for call media. Host networking so the relay address is the server's own public IP.
+  # Private and loopback ranges are refused as peers, so the relay cannot be used to reach this machine's containers.
+  turn:
+    image: coturn/coturn:latest
+    restart: unless-stopped
+    network_mode: host
+    command: >
+      -n --log-file=stdout --fingerprint
+      --use-auth-secret --static-auth-secret=${TURN_SECRET}
+      --realm=jamgram --listening-port=${TURN_PORT:-3478} --min-port=49160 --max-port=49200
+      --no-tls --no-tcp-relay --no-multicast-peers
+      --denied-peer-ip=0.0.0.0-0.255.255.255
+      --denied-peer-ip=10.0.0.0-10.255.255.255
+      --denied-peer-ip=100.64.0.0-100.127.255.255
+      --denied-peer-ip=127.0.0.0-127.255.255.255
+      --denied-peer-ip=169.254.0.0-169.254.255.255
+      --denied-peer-ip=172.16.0.0-172.31.255.255
+      --denied-peer-ip=192.168.0.0-192.168.255.255
+
+volumes:
+  pgdata:

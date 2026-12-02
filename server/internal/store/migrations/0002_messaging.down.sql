@@ -1,0 +1,7 @@
+DROP TABLE IF EXISTS update_log;
+DROP TABLE IF EXISTS mailbox;
+DROP TABLE IF EXISTS user_state;
+DROP TABLE IF EXISTS messages;
+DROP TABLE IF EXISTS private_chats;
+DROP TABLE IF EXISTS chat_members;
+DROP TABLE IF EXISTS chats;
