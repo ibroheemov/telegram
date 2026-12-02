@@ -75,6 +75,31 @@ func (s *Server) handleSignIn(w http.ResponseWriter, r *http.Request) {
 	}{toUserJSON(res.User), res.IsNew, toTokensJSON(res.Tokens)})
 }
 
+// handleAdminSignIn signs in to the admin account with the admin password.
+func (s *Server) handleAdminSignIn(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Password string `json:"password"`
+		Device   string `json:"device"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if utf8.RuneCountInString(req.Device) > 100 || len(req.Password) > 200 {
+		writeError(w, http.StatusBadRequest, "bad_request", "password or device is too long")
+		return
+	}
+	res, err := s.auth.AdminSignIn(r.Context(), req.Password, req.Device)
+	if err != nil {
+		s.fail(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		User  userJSON `json:"user"`
+		IsNew bool     `json:"is_new"`
+		tokensJSON
+	}{toUserJSON(res.User), res.IsNew, toTokensJSON(res.Tokens)})
+}
+
 func (s *Server) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		RefreshToken string `json:"refresh_token"`

@@ -67,6 +67,7 @@ func New(a *auth.Service, st *store.Store, hub *realtime.Hub, pusher push.Sender
 	})
 	mux.HandleFunc("POST /v1/auth/send-code", s.handleSendCode)
 	mux.HandleFunc("POST /v1/auth/sign-in", s.handleSignIn)
+	mux.HandleFunc("POST /v1/auth/admin-sign-in", s.handleAdminSignIn)
 	mux.HandleFunc("POST /v1/auth/refresh", s.handleRefresh)
 	mux.HandleFunc("POST /v1/auth/logout", s.authed(s.handleLogout))
 	mux.HandleFunc("GET /v1/me", s.authed(s.handleGetMe))
@@ -156,6 +157,10 @@ func (s *Server) fail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, auth.ErrInvalidEmail):
 		writeError(w, http.StatusBadRequest, "invalid_email", "email address is not valid")
+	case errors.Is(err, auth.ErrInvalidPassword):
+		writeError(w, http.StatusUnauthorized, "invalid_password", "the admin password is wrong")
+	case errors.Is(err, auth.ErrAdminDisabled):
+		writeError(w, http.StatusNotFound, "admin_disabled", "admin sign-in is not set up on this server")
 	case errors.Is(err, auth.ErrInvalidCode):
 		writeError(w, http.StatusBadRequest, "invalid_code", "code is invalid or expired")
 	case errors.Is(err, auth.ErrTooManyRequests):

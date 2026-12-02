@@ -17,10 +17,14 @@ type SMTP struct {
 }
 
 type Config struct {
-	Env            string
-	HTTPAddr       string
-	DatabaseURL    string
-	JWTSecret      string
+	Env         string
+	HTTPAddr    string
+	DatabaseURL string
+	JWTSecret   string
+	// AdminPassword sets the admin sign-in password; unset, the server generates one and logs it once.
+	AdminPassword string
+	// AdminReset makes the server generate (and log) a new admin password on start.
+	AdminReset     bool
 	DevFixedCode   string
 	FCMCredentials string
 	MaxUploadBytes int64
@@ -62,6 +66,8 @@ func Load() (Config, error) {
 		S3Bucket:       getenv("S3_BUCKET", "jamgram-media"),
 		S3UseSSL:       os.Getenv("S3_USE_SSL") == "true",
 		JWTSecret:      os.Getenv("JWT_SECRET"),
+		AdminPassword:  os.Getenv("ADMIN_PASSWORD"),
+		AdminReset:     os.Getenv("ADMIN_PASSWORD_RESET") == "true",
 		AccessTTL:      15 * time.Minute,
 		RefreshTTL:     90 * 24 * time.Hour,
 		CodeTTL:        10 * time.Minute,
@@ -74,6 +80,9 @@ func Load() (Config, error) {
 	}
 	if c.DatabaseURL == "" {
 		return c, errors.New("DATABASE_URL is required")
+	}
+	if c.AdminPassword != "" && len(c.AdminPassword) < 12 {
+		return c, errors.New("ADMIN_PASSWORD must be at least 12 characters (or leave it unset to use a generated one)")
 	}
 	if c.TURNHost != "" && c.TURNSecret == "" {
 		return c, errors.New("TURN_SECRET is required when TURN_HOST is set")

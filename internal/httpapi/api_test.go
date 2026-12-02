@@ -113,12 +113,23 @@ func setup(t *testing.T, accessTTL time.Duration) *env {
 	fakePusher := &fakePush{}
 	svc := auth.NewService(st, m, auth.Options{
 		Secret: []byte("test-secret-test-secret-test-secret-1234"), AccessTTL: accessTTL,
-		RefreshTTL: time.Hour, CodeTTL: 10 * time.Minute,
+		RefreshTTL: time.Hour, CodeTTL: 10 * time.Minute, AdminPasswordHash: testAdminHash(t),
 	})
 	srv := httptest.NewServer(httpapi.New(svc, st, realtime.NewHub(), fakePusher, storage.Local{Dir: t.TempDir()}, 5<<20, slog.New(slog.NewTextHandler(io.Discard, nil)), 10*time.Minute, httpapi.WithTURN(httpapi.TURNConfig{Host: "turn.test", Port: 3478, Secret: "turn-secret"}),
 		httpapi.WithLinkPreviews(linkpreview.NewForTests(2*time.Second))))
 	t.Cleanup(srv.Close)
 	return &env{t: t, srv: srv, mailer: m, pusher: fakePusher}
+}
+
+const testAdminPassword = "correct-horse-battery"
+
+func testAdminHash(t *testing.T) []byte {
+	t.Helper()
+	h, err := auth.HashAdminPassword(testAdminPassword)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
 }
 
 func (e *env) do(method, path, token string, body any) (int, map[string]any) {

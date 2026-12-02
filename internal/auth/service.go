@@ -35,6 +35,8 @@ type Options struct {
 	RefreshTTL   time.Duration
 	CodeTTL      time.Duration
 	DevFixedCode string
+	// AdminPasswordHash (bcrypt) enables sign-in to the admin account with a password; empty turns it off.
+	AdminPasswordHash []byte
 }
 
 type Service struct {
@@ -42,6 +44,7 @@ type Service struct {
 	mailer Mailer
 	opts   Options
 	now    func() time.Time
+	admin  adminGuard
 }
 
 func NewService(st *store.Store, m Mailer, opts Options) *Service {
