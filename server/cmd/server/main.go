@@ -37,6 +37,35 @@ func randomSecret() (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+const adminSecretName = "admin_password_bcrypt"
+
+// adminPasswordHash returns the bcrypt hash of the admin password: ADMIN_PASSWORD when set, otherwise one the
+// server generated on its first start (or on a start with ADMIN_PASSWORD_RESET=true). A generated password is
+// written to the log exactly once, when it is created; only its hash is stored.
+func adminPasswordHash(ctx context.Context, cfg config.Config, st *store.Store, log *slog.Logger) ([]byte, error) {
+	if cfg.AdminPassword != "" {
+		return auth.HashAdminPassword(cfg.AdminPassword)
+	}
+	password, hash, err := auth.NewAdminPassword()
+	if err != nil {
+		return nil, err
+	}
+	created := true
+	stored := string(hash)
+	if cfg.AdminReset {
+		err = st.ReplaceSecret(ctx, adminSecretName, stored)
+	} else {
+		stored, created, err = st.StoreSecretOnce(ctx, adminSecretName, stored)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if created {
+		log.Warn("ADMIN PASSWORD (shown only this once, copy it now; set ADMIN_PASSWORD_RESET=true for a new one)", "password", password)
+	}
+	return []byte(stored), nil
+}
+
 func run(log *slog.Logger) error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -67,9 +96,13 @@ func run(log *slog.Logger) error {
 	} else if !cfg.IsDev() {
 		log.Warn("no SMTP configured: login codes are only written to this log, so only the operator can sign anyone in")
 	}
+	adminHash, err := adminPasswordHash(ctx, cfg, st, log)
+	if err != nil {
+		return err
+	}
 	svc := auth.NewService(st, mailer, auth.Options{
 		Secret: []byte(cfg.JWTSecret), AccessTTL: cfg.AccessTTL, RefreshTTL: cfg.RefreshTTL,
-		CodeTTL: cfg.CodeTTL, DevFixedCode: cfg.DevFixedCode,
+		CodeTTL: cfg.CodeTTL, DevFixedCode: cfg.DevFixedCode, AdminPasswordHash: adminHash,
 	})
 
 	var media storage.Store = storage.Local{Dir: cfg.MediaDir}
