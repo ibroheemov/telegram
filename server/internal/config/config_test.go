@@ -26,6 +26,10 @@ func TestProductionRequiresMailUnlessLoggingIsAllowed(t *testing.T) {
 	if _, err := Load(); err == nil {
 		t.Fatal("a short JWT secret must be refused")
 	}
+	env(t, map[string]string{"JAMGRAM_ENV": "prod", "DATABASE_URL": "postgres://x", "ALLOW_LOG_MAILER": "true"})
+	if c, err := Load(); err != nil || c.JWTSecret != "" {
+		t.Fatalf("an unset JWT secret is left to the database: %v %q", err, c.JWTSecret)
+	}
 }
 
 func TestTurnNeedsASecret(t *testing.T) {
