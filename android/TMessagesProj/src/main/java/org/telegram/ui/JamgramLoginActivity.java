@@ -39,12 +39,16 @@ import org.telegram.ui.Components.OutlineTextContainerView;
 
 import java.util.ArrayList;
 
-/** Email login: enter email, enter the emailed code, and (for new accounts) enter a name. */
+/**
+ * Login. It opens on the admin password (typed once; the session then renews itself). Email login stays one tap
+ * away: enter email, enter the emailed code, and (for new accounts) enter a name.
+ */
 public class JamgramLoginActivity extends BaseFragment {
 
     private static final int STEP_EMAIL = 0;
     private static final int STEP_CODE = 1;
     private static final int STEP_NAME = 2;
+    private static final int STEP_PASSWORD = 3;
     private static final long RESEND_DELAY_MS = 30_000;
 
     private interface ApiCall<T> {
@@ -55,7 +59,7 @@ public class JamgramLoginActivity extends BaseFragment {
         void run(T value);
     }
 
-    private int step = STEP_EMAIL;
+    private int step = STEP_PASSWORD;
     private String email = "";
     private int codeLength = 5;
     private boolean busy;
@@ -68,6 +72,7 @@ public class JamgramLoginActivity extends BaseFragment {
     private TextView primaryButton;
     private TextView resendView;
     private TextView changeEmailView;
+    private TextView switchModeView;
     private OutlineTextContainerView outline1;
     private OutlineTextContainerView outline2;
     private EditTextBoldCursor field1;
@@ -163,7 +168,11 @@ public class JamgramLoginActivity extends BaseFragment {
         changeEmailView.setOnClickListener(v -> showStep(STEP_EMAIL));
         column.addView(changeEmailView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
 
-        showStep(STEP_EMAIL);
+        switchModeView = linkView(context);
+        switchModeView.setOnClickListener(v -> showStep(step == STEP_PASSWORD ? STEP_EMAIL : STEP_PASSWORD));
+        column.addView(switchModeView, LayoutHelper.createLinear(LayoutHelper.MATCH_PARENT, LayoutHelper.WRAP_CONTENT, 0, 4, 0, 0));
+
+        showStep(STEP_PASSWORD);
         return fragmentView;
     }
 
@@ -205,11 +214,23 @@ public class JamgramLoginActivity extends BaseFragment {
         outline2.setVisibility(View.GONE);
         resendView.setVisibility(View.GONE);
         changeEmailView.setVisibility(View.GONE);
+        switchModeView.setVisibility(step == STEP_PASSWORD || step == STEP_EMAIL ? View.VISIBLE : View.GONE);
+        switchModeView.setText(LocaleController.getString(step == STEP_PASSWORD ? R.string.JamgramLoginUseEmail : R.string.JamgramLoginUsePassword));
         field1.setFilters(new InputFilter[0]);
         field1.setImeOptions(EditorInfo.IME_ACTION_NEXT | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         field2.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
 
-        if (step == STEP_EMAIL) {
+        if (step == STEP_PASSWORD) {
+            titleView.setText(LocaleController.getString(R.string.JamgramLoginPasswordTitle));
+            subtitleView.setText(LocaleController.getString(R.string.JamgramLoginPasswordSubtitle));
+            outline1.setText(LocaleController.getString(R.string.JamgramLoginPasswordHint));
+            field1.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            field1.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
+            field1.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+            field1.setText("");
+            primaryButton.setText(LocaleController.getString(R.string.JamgramLoginContinue));
+        } else if (step == STEP_EMAIL) {
+            field1.setTransformationMethod(null);
             titleView.setText(LocaleController.getString(R.string.JamgramLoginEmailTitle));
             subtitleView.setText(LocaleController.getString(R.string.JamgramLoginEmailSubtitle));
             outline1.setText(LocaleController.getString(R.string.JamgramLoginEmailHint));
@@ -218,6 +239,7 @@ public class JamgramLoginActivity extends BaseFragment {
             field1.setSelection(field1.length());
             primaryButton.setText(LocaleController.getString(R.string.JamgramLoginContinue));
         } else if (step == STEP_CODE) {
+            field1.setTransformationMethod(null);
             titleView.setText(LocaleController.getString(R.string.JamgramLoginCodeTitle));
             subtitleView.setText(LocaleController.formatString(R.string.JamgramLoginCodeSubtitle, codeLength, email));
             outline1.setText(LocaleController.getString(R.string.JamgramLoginCodeHint));
@@ -230,6 +252,7 @@ public class JamgramLoginActivity extends BaseFragment {
             resendAvailableAt = System.currentTimeMillis() + RESEND_DELAY_MS;
             resendTicker.run();
         } else {
+            field1.setTransformationMethod(null);
             titleView.setText(LocaleController.getString(R.string.JamgramLoginNameTitle));
             subtitleView.setText(LocaleController.getString(R.string.JamgramLoginNameSubtitle));
             outline1.setText(LocaleController.getString(R.string.JamgramLoginFirstName));
@@ -281,6 +304,10 @@ public class JamgramLoginActivity extends BaseFragment {
                 return LocaleController.getString(R.string.JamgramLoginErrInvalidEmail);
             case "invalid_code":
                 return LocaleController.getString(R.string.JamgramLoginErrCode);
+            case "invalid_password":
+                return LocaleController.getString(R.string.JamgramLoginErrPassword);
+            case "admin_disabled":
+                return LocaleController.getString(R.string.JamgramLoginErrAdminOff);
             case "too_many_requests":
             case "too_many_attempts":
                 return LocaleController.getString(R.string.JamgramLoginErrTooMany);
@@ -308,7 +335,7 @@ public class JamgramLoginActivity extends BaseFragment {
                     if (!isFinishing()) {
                         setBusy(false);
                         showError(messageFor(e));
-                        if ("too_many_attempts".equals(e.code)) {
+                        if ("too_many_attempts".equals(e.code) && step == STEP_CODE) {
                             showStep(STEP_EMAIL);
                             showError(messageFor(e));
                         }
@@ -322,7 +349,9 @@ public class JamgramLoginActivity extends BaseFragment {
         if (busy) {
             return;
         }
-        if (step == STEP_EMAIL) {
+        if (step == STEP_PASSWORD) {
+            signInWithPassword();
+        } else if (step == STEP_EMAIL) {
             String value = field1.getText().toString().trim();
             if (!value.contains("@") || value.startsWith("@") || value.endsWith("@")) {
                 showError(LocaleController.getString(R.string.JamgramLoginErrInvalidEmail));
@@ -357,6 +386,30 @@ public class JamgramLoginActivity extends BaseFragment {
         }
     }
 
+    private void signInWithPassword() {
+        String password = field1.getText().toString();
+        if (password.isEmpty()) {
+            showError(LocaleController.getString(R.string.JamgramLoginErrPassword));
+            return;
+        }
+        JsonObject body = new JsonObject();
+        body.addProperty("password", password);
+        body.addProperty("device", "android");
+        async(() -> JamgramApi.post("/v1/auth/admin-sign-in", body, false), this::onSignedIn);
+    }
+
+    private void onSignedIn(JsonObject res) {
+        JsonObject user = res.getAsJsonObject("user");
+        JamgramSession.save(res.get("access_token").getAsString(), res.get("refresh_token").getAsString(),
+                res.get("expires_in").getAsInt(), user.get("id").getAsLong());
+        newAccount = res.get("is_new").getAsBoolean() || user.get("first_name").getAsString().isEmpty();
+        if (newAccount) {
+            showStep(STEP_NAME);
+        } else {
+            finishLogin(user, false);
+        }
+    }
+
     private void verifyCode() {
         String code = field1.getText().toString().trim();
         if (code.length() != codeLength) {
@@ -367,17 +420,7 @@ public class JamgramLoginActivity extends BaseFragment {
         body.addProperty("email", email);
         body.addProperty("code", code);
         body.addProperty("device", "android");
-        async(() -> JamgramApi.post("/v1/auth/sign-in", body, false), res -> {
-            JsonObject user = res.getAsJsonObject("user");
-            JamgramSession.save(res.get("access_token").getAsString(), res.get("refresh_token").getAsString(),
-                    res.get("expires_in").getAsInt(), user.get("id").getAsLong());
-            newAccount = res.get("is_new").getAsBoolean() || user.get("first_name").getAsString().isEmpty();
-            if (newAccount) {
-                showStep(STEP_NAME);
-            } else {
-                finishLogin(user, false);
-            }
-        });
+        async(() -> JamgramApi.post("/v1/auth/sign-in", body, false), this::onSignedIn);
     }
 
     private void saveName() {

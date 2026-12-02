@@ -509,4 +509,11 @@
     <string name="JamgramMockSave">Saqlash</string>
     <string name="JamgramMockDelete">Oʻchirish</string>
     <string name="JamgramMockCancel">Bekor qilish</string>
+    <string name="JamgramLoginPasswordTitle">Administrator kirishi</string>
+    <string name="JamgramLoginPasswordSubtitle">Administrator parolini kiriting. Bu telefonda buni faqat bir marta qilish kerak.</string>
+    <string name="JamgramLoginPasswordHint">Parol</string>
+    <string name="JamgramLoginUseEmail">Email orqali kirish</string>
+    <string name="JamgramLoginUsePassword">Administrator paroli bilan kirish</string>
+    <string name="JamgramLoginErrPassword">Parol notoʻgʻri.</string>
+    <string name="JamgramLoginErrAdminOff">Bu serverda parol bilan kirish sozlanmagan.</string>
 </resources>

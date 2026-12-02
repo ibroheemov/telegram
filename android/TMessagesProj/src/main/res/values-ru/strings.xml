@@ -312,4 +312,11 @@
     <string name="JamgramMockSave">Сохранить</string>
     <string name="JamgramMockDelete">Удалить</string>
     <string name="JamgramMockCancel">Отмена</string>
+    <string name="JamgramLoginPasswordTitle">Вход администратора</string>
+    <string name="JamgramLoginPasswordSubtitle">Введите пароль администратора. На этом телефоне это нужно сделать только один раз.</string>
+    <string name="JamgramLoginPasswordHint">Пароль</string>
+    <string name="JamgramLoginUseEmail">Войти по email</string>
+    <string name="JamgramLoginUsePassword">Войти с паролем администратора</string>
+    <string name="JamgramLoginErrPassword">Неверный пароль.</string>
+    <string name="JamgramLoginErrAdminOff">Вход по паролю на этом сервере не настроен.</string>
 </resources>

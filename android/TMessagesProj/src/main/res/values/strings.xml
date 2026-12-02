@@ -11236,4 +11236,11 @@
     <string name="JamgramMockSave">Save</string>
     <string name="JamgramMockDelete">Delete</string>
     <string name="JamgramMockCancel">Cancel</string>
+    <string name="JamgramLoginPasswordTitle">Admin sign-in</string>
+    <string name="JamgramLoginPasswordSubtitle">Enter the admin password. You only need to do this once on this phone.</string>
+    <string name="JamgramLoginPasswordHint">Password</string>
+    <string name="JamgramLoginUseEmail">Sign in with email instead</string>
+    <string name="JamgramLoginUsePassword">Sign in with the admin password</string>
+    <string name="JamgramLoginErrPassword">Wrong password.</string>
+    <string name="JamgramLoginErrAdminOff">Password sign-in is not set up on this server.</string>
 </resources>
