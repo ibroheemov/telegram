@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -27,6 +29,14 @@ func main() {
 	}
 }
 
+func randomSecret() (string, error) {
+	b := make([]byte, 32)
+	if _, err := rand.Read(b); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b), nil
+}
+
 func run(log *slog.Logger) error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -43,6 +53,13 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	defer st.Close()
+
+	if cfg.JWTSecret == "" {
+		if cfg.JWTSecret, err = st.ServerSecret(ctx, "jwt", randomSecret); err != nil {
+			return err
+		}
+		log.Info("JWT_SECRET is not set: signing sessions with the key stored in the database")
+	}
 
 	var mailer auth.Mailer = auth.LogMailer{Log: log}
 	if cfg.SMTP.Host != "" {

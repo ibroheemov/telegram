@@ -103,8 +103,9 @@ func Load() (Config, error) {
 		}
 		return c, nil
 	}
-	if len(c.JWTSecret) < 32 {
-		return c, errors.New("JWT_SECRET must be at least 32 characters outside dev")
+	// Without JWT_SECRET the server creates a signing key on first start and keeps it in the database.
+	if c.JWTSecret != "" && len(c.JWTSecret) < 32 {
+		return c, errors.New("JWT_SECRET must be at least 32 characters outside dev (or leave it unset to use a generated one)")
 	}
 	if (c.SMTP.Host == "" || c.SMTP.From == "") && !c.AllowLogMailer {
 		return c, errors.New("SMTP_HOST and SMTP_FROM are required outside dev (or set ALLOW_LOG_MAILER=true to read login codes from the server log)")
