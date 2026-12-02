@@ -1,0 +1,9 @@
+# Signing keys, Firebase admin keys and other credentials never go in this public repo.
+secrets/
+*.keystore.local
+*-adminsdk-*.json
+.env
+# Build outputs
+*.apk
+*.aab
+*.idsig

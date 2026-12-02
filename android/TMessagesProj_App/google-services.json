@@ -1,0 +1,67 @@
+{
+  "project_info": {
+    "project_number": "105658923650",
+    "project_id": "jamgram-17fa8",
+    "storage_bucket": "jamgram-17fa8.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:105658923650:android:b310c4a50a6ac2a79d529b",
+        "android_client_info": {
+          "package_name": "com.jamgram.messenger"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDZXS0NGQtsKGK4LeXBY2Zm_-4E40y9ZhI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:105658923650:android:b310c4a50a6ac2a79d529b",
+        "android_client_info": {
+          "package_name": "com.jamgram.messenger.beta"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDZXS0NGQtsKGK4LeXBY2Zm_-4E40y9ZhI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:105658923650:android:b310c4a50a6ac2a79d529b",
+        "android_client_info": {
+          "package_name": "com.jamgram.messenger.web"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDZXS0NGQtsKGK4LeXBY2Zm_-4E40y9ZhI"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
